@@ -1,12 +1,17 @@
 import { router } from 'expo-router';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import MapLegend from '@/components/map/MapLegend';
+import ReportComposerModal from '@/components/map/ReportComposerModal';
+import ReportSearchBar from '@/components/map/ReportSearchBar';
 import { colors, space } from '@/constants/design';
+import { SIMULATION_REGION } from '@/constants/location';
 import { REPORT_CATEGORIES } from '@/constants/reportCategories';
-import { SAMPLE_REPORTS } from '@/data/sampleReports';
 import { useLocationTracking } from '@/hooks/useLocationTracking';
+import { useReportSearch } from '@/hooks/useReportSearch';
+import { selectEffectiveOnline, useReportStore } from '@/stores/reportStore';
 import type { ReportWithDistance } from '@/types/report';
 import { formatDistance, haversineMeters } from '@/utils/haversine';
 
@@ -16,17 +21,37 @@ import { formatDistance, haversineMeters } from '@/utils/haversine';
  */
 export default function MapScreenWeb() {
   const insets = useSafeAreaInsets();
+  const [composerOpen, setComposerOpen] = useState(false);
+
+  useReportSearch();
+
   const { location, error, isLoading, requestAccess } = useLocationTracking();
+
+  const allReports = useReportStore((s) => s.reports);
+  const filteredReports = useReportStore((s) => s.filteredReports);
+  const searchQuery = useReportStore((s) => s.searchQuery);
+  const selectedCategory = useReportStore((s) => s.selectedCategory);
+  const isFiltering = useReportStore((s) => s.isFiltering);
+  const connectionStatus = useReportStore((s) => s.connectionStatus);
+  const simulatedOffline = useReportStore((s) => s.simulatedOffline);
+  const effectiveOnline = useReportStore(selectEffectiveOnline);
+  const pendingOutbox = useReportStore((s) => s.pendingOutbox);
+
+  const setSearchQuery = useReportStore((s) => s.setSearchQuery);
+  const setSelectedCategory = useReportStore((s) => s.setSelectedCategory);
+  const resetFilters = useReportStore((s) => s.resetFilters);
+  const toggleSimulatedOffline = useReportStore((s) => s.toggleSimulatedOffline);
+  const submitReport = useReportStore((s) => s.submitReport);
 
   const reports = useMemo<ReportWithDistance[]>(() => {
     const origin = location ? { lat: location.latitude, lon: location.longitude } : null;
-    return SAMPLE_REPORTS.map((report) => ({
+    return filteredReports.map((report) => ({
       ...report,
       distanceM: origin
         ? haversineMeters(origin, { lat: report.latitude, lon: report.longitude })
         : null,
     }));
-  }, [location]);
+  }, [filteredReports, location]);
 
   return (
     <ScrollView
@@ -72,35 +97,72 @@ export default function MapScreenWeb() {
         {error && <Text style={styles.error}>{error}</Text>}
       </View>
 
+      <ReportSearchBar
+        query={searchQuery}
+        onChangeQuery={setSearchQuery}
+        resultCount={reports.length}
+        totalCount={allReports.length}
+        isFiltering={isFiltering}
+        connectionStatus={connectionStatus}
+        pendingCount={pendingOutbox.length}
+        simulatedOffline={simulatedOffline}
+        onToggleOffline={toggleSimulatedOffline}
+        onOpenComposer={() => setComposerOpen(true)}
+      />
+
+      <MapLegend
+        selectedCategory={selectedCategory}
+        onSelectCategory={setSelectedCategory}
+      />
+
       <View style={styles.list}>
-        {reports.map((report) => {
-          const meta = REPORT_CATEGORIES[report.category];
-          return (
-            <View key={report.id} style={styles.row}>
-              <View
-                style={[
-                  styles.swatch,
-                  {
-                    backgroundColor: meta.color,
-                    borderRadius: meta.group === 'bencana' ? 5 : 2,
-                  },
-                ]}
-              />
-              <View style={styles.rowBody}>
-                <Text style={styles.rowTitle}>{report.title}</Text>
-                <Text style={styles.rowMeta}>
-                  {meta.label} · {report.latitude.toFixed(5)}, {report.longitude.toFixed(5)}
-                </Text>
+        {reports.length === 0 ? (
+          <View style={styles.emptyRow}>
+            <Text style={styles.emptyText}>Tidak ada laporan yang cocok.</Text>
+            <Pressable onPress={resetFilters} hitSlop={8} accessibilityRole="button">
+              <Text style={styles.link}>Reset filter</Text>
+            </Pressable>
+          </View>
+        ) : (
+          reports.map((report) => {
+            const meta = REPORT_CATEGORIES[report.category];
+            return (
+              <View key={report.id} style={styles.row}>
+                <View
+                  style={[
+                    styles.swatch,
+                    {
+                      backgroundColor: meta.color,
+                      borderRadius: meta.group === 'bencana' ? 5 : 2,
+                    },
+                  ]}
+                />
+                <View style={styles.rowBody}>
+                  <Text style={styles.rowTitle}>{report.title}</Text>
+                  <Text style={styles.rowMeta}>
+                    {meta.label} · {report.latitude.toFixed(5)}, {report.longitude.toFixed(5)}
+                    {report.pendingSync ? ' · Menunggu sinkron' : ''}
+                  </Text>
+                </View>
+                <Text style={styles.distance}>{formatDistance(report.distanceM)}</Text>
               </View>
-              <Text style={styles.distance}>{formatDistance(report.distanceM)}</Text>
-            </View>
-          );
-        })}
+            );
+          })
+        )}
       </View>
 
       <Text style={styles.footnote}>
         Jarak dihitung lurus dengan Haversine, bukan jarak tempuh jalan.
       </Text>
+
+      <ReportComposerModal
+        visible={composerOpen}
+        latitude={location?.latitude ?? SIMULATION_REGION.latitude}
+        longitude={location?.longitude ?? SIMULATION_REGION.longitude}
+        isOnline={effectiveOnline}
+        onClose={() => setComposerOpen(false)}
+        onSubmit={submitReport}
+      />
     </ScrollView>
   );
 }
@@ -157,5 +219,12 @@ const styles = StyleSheet.create({
   rowTitle: { fontSize: 13, fontWeight: '600', color: colors.ink },
   rowMeta: { fontSize: 11, color: colors.inkFaint, fontVariant: ['tabular-nums'] },
   distance: { fontSize: 12, color: colors.inkMuted, fontVariant: ['tabular-nums'] },
+  emptyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: space.lg,
+  },
+  emptyText: { fontSize: 13, color: colors.inkMuted },
   footnote: { fontSize: 10, lineHeight: 15, color: colors.inkFaint },
 });

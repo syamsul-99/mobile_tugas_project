@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { ApiError, fetchSnapshot } from '@/services/airQualityService';
 import { describePlace } from '@/services/placeService';
 import { readCachedSnapshot, writeCachedSnapshot } from '@/services/snapshotCache';
+import { selectEffectiveOnline, useReportStore } from '@/stores/reportStore';
 import type { Coords, Snapshot } from '@/types/air';
 import { haversineMeters } from '@/utils/haversine';
 
@@ -112,6 +113,15 @@ export const useMonitoring = create<MonitoringState>()((set, get) => ({
 
   refresh: async () => {
     if (inFlight) return;
+    if (!selectEffectiveOnline(useReportStore.getState())) {
+      set({
+        loading: false,
+        refreshing: false,
+        error: 'Koneksi offline. Menampilkan data terakhir yang tersimpan.',
+      });
+      return;
+    }
+
     inFlight = true;
     const hasData = get().snapshot !== null;
     set({ loading: !hasData, refreshing: hasData, error: null });
@@ -119,6 +129,9 @@ export const useMonitoring = create<MonitoringState>()((set, get) => ({
     try {
       get().commitSnapshot(await fetchSnapshot(get().coords));
     } catch (e) {
+      if (e instanceof ApiError && (e.kind === 'network' || e.kind === 'timeout')) {
+        useReportStore.getState().setOnline(false);
+      }
       get().failFetch(messageOf(e));
     } finally {
       inFlight = false;

@@ -6,13 +6,16 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import MapLegend from '@/components/map/MapLegend';
 import ReportCallout from '@/components/map/ReportCallout';
+import ReportComposerModal from '@/components/map/ReportComposerModal';
 import ReportMarker from '@/components/map/ReportMarker';
+import ReportSearchBar from '@/components/map/ReportSearchBar';
 import UserLocationMarker from '@/components/map/UserLocationMarker';
 import { colors, space } from '@/constants/design';
 import { SIMULATION_REGION } from '@/constants/location';
-import { SAMPLE_REPORTS } from '@/data/sampleReports';
 import { useLocationTracking } from '@/hooks/useLocationTracking';
-import type { Report, ReportWithDistance } from '@/types/report';
+import { useReportSearch } from '@/hooks/useReportSearch';
+import { selectEffectiveOnline, useReportStore } from '@/stores/reportStore';
+import type { Report, ReportDraft, ReportWithDistance } from '@/types/report';
 import { haversineMeters } from '@/utils/haversine';
 
 export default function MapScreen() {
@@ -20,8 +23,29 @@ export default function MapScreen() {
   const centeredRef = useRef(false);
   const insets = useSafeAreaInsets();
 
+  useReportSearch();
+
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [useSimulation, setUseSimulation] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(false);
+
+  const allReports = useReportStore((s) => s.reports);
+  const filteredReports = useReportStore((s) => s.filteredReports);
+  const searchQuery = useReportStore((s) => s.searchQuery);
+  const selectedCategory = useReportStore((s) => s.selectedCategory);
+  const isFiltering = useReportStore((s) => s.isFiltering);
+  const connectionStatus = useReportStore((s) => s.connectionStatus);
+  const simulatedOffline = useReportStore((s) => s.simulatedOffline);
+  const effectiveOnline = useReportStore(selectEffectiveOnline);
+  const pendingOutbox = useReportStore((s) => s.pendingOutbox);
+  const liveNotice = useReportStore((s) => s.liveNotice);
+
+  const setSearchQuery = useReportStore((s) => s.setSearchQuery);
+  const setSelectedCategory = useReportStore((s) => s.setSelectedCategory);
+  const resetFilters = useReportStore((s) => s.resetFilters);
+  const toggleSimulatedOffline = useReportStore((s) => s.toggleSimulatedOffline);
+  const submitReport = useReportStore((s) => s.submitReport);
+  const setLiveNotice = useReportStore((s) => s.setLiveNotice);
 
   const { location, permissionStatus, isLoading, error, requestAccess, refreshLocation } =
     useLocationTracking({ autoStart: true });
@@ -32,16 +56,33 @@ export default function MapScreen() {
   const reports = useMemo<ReportWithDistance[]>(() => {
     const origin =
       latitude !== null && longitude !== null ? { lat: latitude, lon: longitude } : null;
-    return SAMPLE_REPORTS.map((report) => ({
+    return filteredReports.map((report) => ({
       ...report,
       distanceM: origin
         ? haversineMeters(origin, { lat: report.latitude, lon: report.longitude })
         : null,
     }));
-  }, [latitude, longitude]);
+  }, [filteredReports, latitude, longitude]);
 
   const selected = reports.find((report) => report.id === selectedId) ?? null;
   const hasUserLocation = latitude !== null && longitude !== null;
+
+  const handleSubmitReport = useCallback(
+    (draft: ReportDraft) => {
+      const { report } = submitReport(draft);
+      setSelectedId(report.id);
+      mapRef.current?.animateToRegion(
+        {
+          latitude: report.latitude,
+          longitude: report.longitude,
+          latitudeDelta: 0.015,
+          longitudeDelta: 0.015,
+        },
+        400,
+      );
+    },
+    [submitReport],
+  );
 
   useEffect(() => {
     if (centeredRef.current || !hasUserLocation || latitude === null || longitude === null) return;
@@ -103,7 +144,23 @@ export default function MapScreen() {
         </View>
       </View>
 
-      <MapLegend />
+      <ReportSearchBar
+        query={searchQuery}
+        onChangeQuery={setSearchQuery}
+        resultCount={reports.length}
+        totalCount={allReports.length}
+        isFiltering={isFiltering}
+        connectionStatus={connectionStatus}
+        pendingCount={pendingOutbox.length}
+        simulatedOffline={simulatedOffline}
+        onToggleOffline={toggleSimulatedOffline}
+        onOpenComposer={() => setComposerOpen(true)}
+      />
+
+      <MapLegend
+        selectedCategory={selectedCategory}
+        onSelectCategory={setSelectedCategory}
+      />
 
       <View style={styles.mapWrapper}>
         <MapView
@@ -136,6 +193,26 @@ export default function MapScreen() {
         </MapView>
 
         <View style={styles.topOverlay} pointerEvents="box-none">
+          {liveNotice && (
+            <View style={styles.liveBanner}>
+              <Text style={styles.liveText} numberOfLines={2}>
+                {liveNotice}
+              </Text>
+              <Pressable onPress={() => setLiveNotice(null)} hitSlop={8} accessibilityRole="button">
+                <Text style={styles.link}>Tutup</Text>
+              </Pressable>
+            </View>
+          )}
+
+          {reports.length === 0 && (
+            <View style={styles.emptyFilterBanner}>
+              <Text style={styles.errorText}>Tidak ada laporan yang cocok dengan filter.</Text>
+              <Pressable onPress={resetFilters} hitSlop={8} accessibilityRole="button">
+                <Text style={styles.link}>Reset filter</Text>
+              </Pressable>
+            </View>
+          )}
+
           {isLoading && (
             <View style={styles.statusPill}>
               <ActivityIndicator size="small" color={colors.accent} />
@@ -211,6 +288,15 @@ export default function MapScreen() {
           <ReportCallout report={selected} onClose={() => setSelectedId(null)} />
         </View>
       )}
+
+      <ReportComposerModal
+        visible={composerOpen}
+        latitude={latitude ?? SIMULATION_REGION.latitude}
+        longitude={longitude ?? SIMULATION_REGION.longitude}
+        isOnline={effectiveOnline}
+        onClose={() => setComposerOpen(false)}
+        onSubmit={handleSubmitReport}
+      />
     </View>
   );
 }
@@ -277,6 +363,33 @@ const styles = StyleSheet.create({
     ...shadow,
   },
   statusText: { fontSize: 11, fontWeight: '500', color: colors.inkMuted },
+  liveBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+    backgroundColor: colors.surface,
+    borderLeftWidth: 3,
+    borderLeftColor: colors.accent,
+    borderRadius: 10,
+    paddingVertical: space.sm,
+    paddingHorizontal: space.md,
+    ...shadow,
+  },
+  liveText: { flex: 1, fontSize: 12, lineHeight: 17, color: colors.ink },
+  emptyFilterBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    paddingVertical: space.sm,
+    paddingHorizontal: space.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+    ...shadow,
+  },
   errorBanner: {
     backgroundColor: colors.surface,
     borderLeftWidth: 3,

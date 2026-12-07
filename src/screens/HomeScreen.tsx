@@ -12,9 +12,11 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { colors, space } from '@/constants/design';
+import { REALTIME_STATUS_META } from '@/constants/realtime';
 import { useLocationFeed } from '@/hooks/useLocationFeed';
 import { hourLabel, isStale, peakOf, windowFrom } from '@/services/airQualityService';
 import { useMonitoring } from '@/stores/monitoringStore';
+import { selectEffectiveOnline, useReportStore } from '@/stores/reportStore';
 import { AQI_COLOR, AQI_LABEL, categorizeAqi } from '@/utils/aqi';
 import { forecastRows } from '@/utils/forecast';
 import { weatherLabel } from '@/utils/weather';
@@ -98,7 +100,18 @@ export default function HomeScreen() {
   const refresh = useMonitoring((s) => s.refresh);
   const requestLocation = useMonitoring((s) => s.requestLocation);
 
-  useLocationFeed(permission === 'granted' && usesDeviceLocation);
+  const connectionStatus = useReportStore((s) => s.connectionStatus);
+  const appState = useReportStore((s) => s.appState);
+  const effectiveOnline = useReportStore(selectEffectiveOnline);
+  const simulatedOffline = useReportStore((s) => s.simulatedOffline);
+  const pendingOutboxCount = useReportStore((s) => s.pendingOutbox.length);
+  const liveNotice = useReportStore((s) => s.liveNotice);
+  const toggleSimulatedOffline = useReportStore((s) => s.toggleSimulatedOffline);
+  const setLiveNotice = useReportStore((s) => s.setLiveNotice);
+
+  useLocationFeed(
+    permission === 'granted' && usesDeviceLocation && appState === 'active' && effectiveOnline,
+  );
 
   useEffect(() => {
     void bootstrap();
@@ -187,6 +200,45 @@ export default function HomeScreen() {
             <Text style={styles.link}>{usesDeviceLocation ? 'Perbarui' : 'Gunakan lokasi'}</Text>
           </Pressable>
         </View>
+
+        <View style={styles.streamBar}>
+          <View style={styles.streamInfo}>
+            <View
+              style={[
+                styles.streamDot,
+                { backgroundColor: REALTIME_STATUS_META[connectionStatus].color },
+              ]}
+            />
+            <Text style={styles.streamText}>
+              {REALTIME_STATUS_META[connectionStatus].label}
+              {pendingOutboxCount > 0 ? ` · ${pendingOutboxCount} antrean offline` : ''}
+            </Text>
+          </View>
+          <Pressable
+            onPress={toggleSimulatedOffline}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Ubah mode simulasi offline"
+          >
+            <Text style={styles.link}>
+              {simulatedOffline ? 'Matikan Offline' : 'Simulasi Offline'}
+            </Text>
+          </Pressable>
+        </View>
+
+        {liveNotice && (
+          <View style={[styles.notice, styles.noticeLive]}>
+            <Text style={styles.noticeText}>{liveNotice}</Text>
+            <View style={styles.noticeActions}>
+              <Pressable onPress={() => router.push('/map')} hitSlop={8} accessibilityRole="button">
+                <Text style={styles.link}>Buka Peta</Text>
+              </Pressable>
+              <Pressable onPress={() => setLiveNotice(null)} hitSlop={8} accessibilityRole="button">
+                <Text style={styles.dismissLink}>Tutup</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
 
         {derived?.stale && (
           <View style={styles.notice}>
@@ -365,7 +417,22 @@ const styles = StyleSheet.create({
   locationBlock: { flex: 1, gap: 2, paddingRight: space.md },
   location: { fontSize: 15, color: colors.inkMuted },
   coords: { fontSize: 11, color: colors.inkFaint, fontVariant: ['tabular-nums'] },
+  streamBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+  },
+  streamInfo: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
+  streamDot: { width: 7, height: 7, borderRadius: 4 },
+  streamText: { fontSize: 11, color: colors.inkMuted },
   link: { fontSize: 13, fontWeight: '600', color: colors.accent },
+  dismissLink: { fontSize: 13, fontWeight: '500', color: colors.inkMuted },
   card: {
     backgroundColor: colors.surface,
     borderRadius: 12,
@@ -436,6 +503,8 @@ const styles = StyleSheet.create({
     gap: space.xs,
   },
   noticeError: { borderLeftColor: colors.unhealthy },
+  noticeLive: { borderLeftColor: colors.accent },
+  noticeActions: { flexDirection: 'row', gap: space.lg, marginTop: space.xs },
   noticeText: { fontSize: 13, lineHeight: 19, color: colors.inkMuted },
   skeletonBlock: { backgroundColor: colors.accentSoft, borderRadius: 6 },
   emptyTitle: { fontSize: 15, fontWeight: '600', color: colors.ink, marginBottom: space.sm },

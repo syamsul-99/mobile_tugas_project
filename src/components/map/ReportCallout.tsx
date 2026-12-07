@@ -60,11 +60,17 @@ export default function ReportCallout({ report, onClose }: Props) {
         </View>
       </View>
 
-      {report.isSample && (
-        <Text style={styles.sample}>
-          Data contoh untuk demonstrasi. Bukan laporan warga sungguhan.
+      {report.pendingSync && (
+        <Text style={styles.pending}>
+          Menunggu koneksi pulih untuk disinkronkan ke server real-time.
         </Text>
       )}
+
+      <Text style={styles.sample}>
+        {report.isSample
+          ? 'Data contoh untuk demonstrasi. Bukan laporan warga sungguhan.'
+          : 'Laporan dikirim dari perangkat ini.'}
+      </Text>
     </View>
   );
 }
@@ -101,5 +107,6 @@ const styles = StyleSheet.create({
   metaItem: { minWidth: 96, gap: 2 },
   metaLabel: { fontSize: 10, color: colors.inkFaint, textTransform: 'uppercase', letterSpacing: 0.4 },
   metaValue: { fontSize: 12, color: colors.ink, fontVariant: ['tabular-nums'] },
+  pending: { fontSize: 11, fontWeight: '600', color: colors.moderate, marginTop: space.xs },
   sample: { fontSize: 10, lineHeight: 15, color: colors.inkFaint, marginTop: space.xs },
 });

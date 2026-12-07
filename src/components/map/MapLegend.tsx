@@ -1,4 +1,4 @@
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { colors, space } from '@/constants/design';
 import { REPORT_CATEGORIES } from '@/constants/reportCategories';
@@ -6,8 +6,13 @@ import type { ReportCategory } from '@/types/report';
 
 const CATEGORIES = Object.keys(REPORT_CATEGORIES) as ReportCategory[];
 
-/** Legenda kategori. Bentuk mengikuti marker: lingkaran bencana, kotak infrastruktur. */
-export default function MapLegend() {
+interface Props {
+  selectedCategory?: ReportCategory | 'all';
+  onSelectCategory?: (category: ReportCategory | 'all') => void;
+}
+
+/** Legenda kategori sekaligus filter cepat. Bentuk mengikuti marker: lingkaran bencana, kotak infrastruktur. */
+export default function MapLegend({ selectedCategory = 'all', onSelectCategory }: Props) {
   return (
     <View style={styles.bar}>
       <ScrollView
@@ -15,12 +20,33 @@ export default function MapLegend() {
         showsHorizontalScrollIndicator={false}
         style={styles.scroll}
         contentContainerStyle={styles.row}
-        accessibilityLabel="Legenda kategori laporan"
+        accessibilityLabel="Filter dan legenda kategori laporan"
       >
+        {onSelectCategory && (
+          <Pressable
+            onPress={() => onSelectCategory('all')}
+            style={[styles.item, selectedCategory === 'all' && styles.itemActive]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: selectedCategory === 'all' }}
+          >
+            <Text style={[styles.label, selectedCategory === 'all' && styles.labelActive]}>
+              Semua
+            </Text>
+          </Pressable>
+        )}
+
         {CATEGORIES.map((category) => {
           const meta = REPORT_CATEGORIES[category];
+          const active = selectedCategory === category;
           return (
-            <View key={category} style={styles.item}>
+            <Pressable
+              key={category}
+              disabled={!onSelectCategory}
+              onPress={() => onSelectCategory?.(category)}
+              style={[styles.item, active && styles.itemActive]}
+              accessibilityRole={onSelectCategory ? 'button' : undefined}
+              accessibilityState={onSelectCategory ? { selected: active } : undefined}
+            >
               <View
                 style={[
                   styles.swatch,
@@ -30,8 +56,8 @@ export default function MapLegend() {
                   },
                 ]}
               />
-              <Text style={styles.label}>{meta.label}</Text>
-            </View>
+              <Text style={[styles.label, active && styles.labelActive]}>{meta.label}</Text>
+            </Pressable>
           );
         })}
       </ScrollView>
@@ -61,6 +87,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
   },
+  itemActive: {
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accent,
+  },
   swatch: { width: 9, height: 9 },
   label: { fontSize: 11, fontWeight: '500', color: colors.inkMuted },
+  labelActive: { color: colors.accent, fontWeight: '600' },
 });

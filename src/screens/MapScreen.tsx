@@ -1,27 +1,52 @@
 import { router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import MapView from 'react-native-maps';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import MapLegend from '@/components/map/MapLegend';
 import ReportCallout from '@/components/map/ReportCallout';
+import ReportFormModal from '@/components/map/ReportFormModal';
 import ReportMarker from '@/components/map/ReportMarker';
 import UserLocationMarker from '@/components/map/UserLocationMarker';
+import AnimatedPressable from '@/components/ui/AnimatedPressable';
+import { SkeletonBox } from '@/components/ui/SkeletonLoader';
 import { colors, space } from '@/constants/design';
 import { SIMULATION_REGION } from '@/constants/location';
-import { SAMPLE_REPORTS } from '@/data/sampleReports';
+import { useDebouncedQuery } from '@/hooks/useDebouncedQuery';
 import { useLocationTracking } from '@/hooks/useLocationTracking';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
+import { useReportStore, type NewReportInput } from '@/stores/reportStore';
 import type { Report, ReportWithDistance } from '@/types/report';
 import { haversineMeters } from '@/utils/haversine';
+import { filterReports } from '@/utils/reportFilter';
 
 export default function MapScreen() {
   const mapRef = useRef<MapView | null>(null);
   const centeredRef = useRef(false);
   const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [useSimulation, setUseSimulation] = useState(false);
+  const [formVisible, setFormVisible] = useState(false);
+
+  const rawReports = useReportStore((s) => s.reports);
+  const selectedCategory = useReportStore((s) => s.selectedCategory);
+  const searchQuery = useReportStore((s) => s.searchQuery);
+  const addReport = useReportStore((s) => s.addReport);
+  const setSelectedCategory = useReportStore((s) => s.setSelectedCategory);
+  const setSearchQuery = useReportStore((s) => s.setSearchQuery);
+
+  const { inputValue, setInputValue, clear } = useDebouncedQuery(searchQuery, setSearchQuery, 300);
 
   const { location, permissionStatus, isLoading, error, requestAccess, refreshLocation } =
     useLocationTracking({ autoStart: true });
@@ -29,19 +54,25 @@ export default function MapScreen() {
   const latitude = location?.latitude ?? (useSimulation ? SIMULATION_REGION.latitude : null);
   const longitude = location?.longitude ?? (useSimulation ? SIMULATION_REGION.longitude : null);
 
-  const reports = useMemo<ReportWithDistance[]>(() => {
+  const reportsWithDistance = useMemo<ReportWithDistance[]>(() => {
     const origin =
       latitude !== null && longitude !== null ? { lat: latitude, lon: longitude } : null;
-    return SAMPLE_REPORTS.map((report) => ({
+    return rawReports.map((report) => ({
       ...report,
       distanceM: origin
         ? haversineMeters(origin, { lat: report.latitude, lon: report.longitude })
         : null,
     }));
-  }, [latitude, longitude]);
+  }, [latitude, longitude, rawReports]);
 
-  const selected = reports.find((report) => report.id === selectedId) ?? null;
+  const filteredReports = useMemo(
+    () => filterReports(reportsWithDistance, searchQuery, selectedCategory),
+    [reportsWithDistance, searchQuery, selectedCategory],
+  );
+
+  const selected = filteredReports.find((report) => report.id === selectedId) ?? null;
   const hasUserLocation = latitude !== null && longitude !== null;
+  const isSideCallout = layout.calloutMode === 'side';
 
   useEffect(() => {
     if (centeredRef.current || !hasUserLocation || latitude === null || longitude === null) return;
@@ -82,28 +113,106 @@ export default function MapScreen() {
     await refreshLocation();
   }, [latitude, longitude, permissionStatus, refreshLocation, requestAccess, useSimulation]);
 
+  const handleSubmitReport = useCallback(
+    (input: NewReportInput) => {
+      const created = addReport(input);
+      setFormVisible(false);
+      setSelectedCategory(null);
+      clear();
+      setSelectedId(created.id);
+      mapRef.current?.animateToRegion(
+        {
+          latitude: created.latitude,
+          longitude: created.longitude,
+          latitudeDelta: 0.012,
+          longitudeDelta: 0.012,
+        },
+        400,
+      );
+    },
+    [addReport, clear, setSelectedCategory],
+  );
+
+  const reportLatitude = location?.latitude ?? SIMULATION_REGION.latitude;
+  const reportLongitude = location?.longitude ?? SIMULATION_REGION.longitude;
+
   return (
-    <View style={styles.container}>
-      <View style={[styles.header, { paddingTop: insets.top + space.sm }]}>
-        <Pressable
-          style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <View
+        style={[
+          styles.header,
+          {
+            paddingTop: insets.top + space.sm,
+            paddingLeft: Math.max(insets.left, layout.horizontalPadding),
+            paddingRight: Math.max(insets.right, layout.horizontalPadding),
+          },
+        ]}
+      >
+        <AnimatedPressable
+          style={styles.backButton}
           onPress={() => router.back()}
           hitSlop={10}
           accessibilityRole="button"
           accessibilityLabel="Kembali"
         >
           <Text style={styles.backIcon}>‹</Text>
-        </Pressable>
+        </AnimatedPressable>
         <View style={styles.titleBlock}>
-          <Text style={styles.title}>Peta laporan</Text>
-          <Text style={styles.subtitle}>Laporan warga di sekitar Anda</Text>
+          <Text style={styles.title} numberOfLines={1}>
+            Peta laporan
+          </Text>
+          <Text style={styles.subtitle} numberOfLines={1}>
+            {filteredReports.length} laporan ditampilkan · contoh + sesi lokal
+          </Text>
         </View>
-        <View style={styles.sampleChip}>
-          <Text style={styles.sampleChipText}>Data contoh</Text>
-        </View>
+        <AnimatedPressable
+          style={styles.addButton}
+          onPress={() => setFormVisible(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Buat laporan baru"
+        >
+          <Text style={styles.addButtonText}>+ Lapor</Text>
+        </AnimatedPressable>
       </View>
 
-      <MapLegend />
+      <View
+        style={[
+          styles.searchBar,
+          {
+            paddingLeft: Math.max(insets.left, layout.horizontalPadding),
+            paddingRight: Math.max(insets.right, layout.horizontalPadding),
+          },
+        ]}
+      >
+        <TextInput
+          style={styles.searchInput}
+          value={inputValue}
+          onChangeText={setInputValue}
+          placeholder="Cari judul, lokasi, atau kategori…"
+          placeholderTextColor={colors.inkFaint}
+          returnKeyType="search"
+          accessibilityLabel="Cari laporan warga"
+        />
+        {inputValue.length > 0 && (
+          <AnimatedPressable
+            onPress={clear}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Hapus pencarian"
+          >
+            <Text style={styles.clearText}>Hapus</Text>
+          </AnimatedPressable>
+        )}
+      </View>
+
+      <MapLegend
+        selectedCategory={selectedCategory}
+        onSelectCategory={setSelectedCategory}
+        horizontalPadding={Math.max(insets.left, layout.horizontalPadding)}
+      />
 
       <View style={styles.mapWrapper}>
         <MapView
@@ -125,7 +234,7 @@ export default function MapScreen() {
             />
           )}
 
-          {reports.map((report) => (
+          {filteredReports.map((report) => (
             <ReportMarker
               key={report.id}
               report={report}
@@ -135,20 +244,31 @@ export default function MapScreen() {
           ))}
         </MapView>
 
-        <View style={styles.topOverlay} pointerEvents="box-none">
+        <View
+          style={[
+            styles.topOverlay,
+            {
+              left: Math.max(insets.left, space.md),
+              right: isSideCallout && selected
+                ? Math.min(360, layout.width * 0.42) + Math.max(insets.right, space.md) + space.md
+                : Math.max(insets.right, space.md),
+            },
+          ]}
+          pointerEvents="box-none"
+        >
           {isLoading && (
-            <View style={styles.statusPill}>
-              <ActivityIndicator size="small" color={colors.accent} />
-              <Text style={styles.statusText}>Mengambil lokasi…</Text>
+            <View style={styles.statusPill} accessible accessibilityLabel="Mengambil lokasi">
+              <SkeletonBox width={10} height={10} borderRadius={5} />
+              <SkeletonBox width={96} height={12} borderRadius={6} />
             </View>
           )}
 
           {error && (
             <View style={styles.errorBanner}>
               <Text style={styles.errorText}>{error}</Text>
-              <Pressable onPress={requestAccess} hitSlop={8} accessibilityRole="button">
+              <AnimatedPressable onPress={requestAccess} hitSlop={8} accessibilityRole="button">
                 <Text style={styles.link}>Coba lagi</Text>
-              </Pressable>
+              </AnimatedPressable>
             </View>
           )}
 
@@ -160,39 +280,53 @@ export default function MapScreen() {
                 Tanpa izin, peta tetap bisa dijelajahi.
               </Text>
               <View style={styles.permissionActions}>
-                <Pressable
+                <AnimatedPressable
                   style={styles.primaryButton}
                   onPress={requestAccess}
                   accessibilityRole="button"
                 >
                   <Text style={styles.primaryButtonText}>Izinkan lokasi</Text>
-                </Pressable>
-                <Pressable
+                </AnimatedPressable>
+                <AnimatedPressable
                   style={styles.secondaryButton}
                   onPress={() => setUseSimulation(true)}
                   accessibilityRole="button"
                 >
                   <Text style={styles.secondaryButtonText}>Lokasi simulasi</Text>
-                </Pressable>
+                </AnimatedPressable>
               </View>
             </View>
           )}
         </View>
 
         {!selected && (
-          <Pressable
-            style={({ pressed }) => [styles.locateButton, { bottom: space.lg }, pressed && styles.pressed]}
+          <AnimatedPressable
+            style={[
+              styles.locateButton,
+              {
+                right: Math.max(insets.right, space.lg),
+                bottom: Math.max(insets.bottom, space.lg),
+              },
+            ]}
             onPress={handleLocate}
             accessibilityRole="button"
             accessibilityLabel="Pusatkan ke lokasi saya"
           >
             <Text style={styles.locateIcon}>◎</Text>
             <Text style={styles.locateText}>{location ? 'Lokasi saya' : 'Aktifkan lokasi'}</Text>
-          </Pressable>
+          </AnimatedPressable>
         )}
 
         {!selected && !location && useSimulation && (
-          <View style={[styles.simulationNotice, { bottom: space.lg }]}>
+          <View
+            style={[
+              styles.simulationNotice,
+              {
+                left: Math.max(insets.left, space.lg),
+                bottom: Math.max(insets.bottom, space.lg),
+              },
+            ]}
+          >
             <Text style={styles.simulationText}>
               Lokasi simulasi: Bandung. Bukan posisi GPS aktual.
             </Text>
@@ -200,18 +334,64 @@ export default function MapScreen() {
         )}
 
         {!selected && (
-          <View style={styles.hintWrapper} pointerEvents="none">
-            <Text style={styles.hint}>Ketuk marker untuk melihat detail laporan.</Text>
+          <View
+            style={[styles.hintWrapper, { bottom: Math.max(insets.bottom, space.md) + 52 }]}
+            pointerEvents="none"
+          >
+            <Text style={styles.hint}>
+              {filteredReports.length === 0
+                ? 'Tidak ada laporan yang cocok dengan filter.'
+                : 'Ketuk marker untuk melihat detail laporan.'}
+            </Text>
+          </View>
+        )}
+
+        {selected && isSideCallout && (
+          <View
+            style={[
+              styles.sideCallout,
+              {
+                width: Math.min(360, layout.width * 0.42),
+                right: Math.max(insets.right, space.md),
+                bottom: Math.max(insets.bottom, space.md),
+              },
+            ]}
+          >
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <ReportCallout
+                report={selected}
+                mode="side"
+                onClose={() => setSelectedId(null)}
+              />
+            </ScrollView>
           </View>
         )}
       </View>
 
-      {selected && (
-        <View style={[styles.callout, { paddingBottom: insets.bottom + space.md }]}>
-          <ReportCallout report={selected} onClose={() => setSelectedId(null)} />
+      {selected && !isSideCallout && (
+        <View
+          style={[
+            styles.callout,
+            {
+              paddingBottom: insets.bottom + space.md,
+              paddingLeft: Math.max(insets.left, space.lg),
+              paddingRight: Math.max(insets.right, space.lg),
+            },
+          ]}
+        >
+          <ReportCallout report={selected} mode="bottom" onClose={() => setSelectedId(null)} />
         </View>
       )}
-    </View>
+
+      <ReportFormModal
+        visible={formVisible}
+        latitude={reportLatitude}
+        longitude={reportLongitude}
+        isSimulatedLocation={!location}
+        onClose={() => setFormVisible(false)}
+        onSubmit={handleSubmitReport}
+      />
+    </KeyboardAvoidingView>
   );
 }
 
@@ -228,11 +408,8 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: space.lg,
-    paddingBottom: space.md,
+    paddingBottom: space.sm,
     backgroundColor: colors.surface,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.line,
     gap: space.md,
   },
   backButton: {
@@ -243,24 +420,42 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: colors.accentSoft,
   },
-  pressed: { opacity: 0.6 },
   backIcon: { fontSize: 24, lineHeight: 28, fontWeight: '700', color: colors.accent },
   titleBlock: { flex: 1 },
   title: { fontSize: 17, fontWeight: '700', color: colors.ink, letterSpacing: -0.2 },
   subtitle: { fontSize: 11, color: colors.inkFaint, marginTop: 1 },
-  sampleChip: {
-    backgroundColor: colors.accentSoft,
+  addButton: {
+    backgroundColor: colors.accent,
     borderRadius: 999,
-    paddingHorizontal: space.sm + 2,
-    paddingVertical: 4,
+    paddingHorizontal: space.md,
+    paddingVertical: 7,
   },
-  sampleChipText: { fontSize: 10, fontWeight: '600', color: colors.accent },
+  addButtonText: { fontSize: 12, fontWeight: '600', color: colors.surface },
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    backgroundColor: colors.surface,
+    paddingBottom: space.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.line,
+  },
+  searchInput: {
+    flex: 1,
+    backgroundColor: colors.bg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+    borderRadius: 10,
+    paddingHorizontal: space.md,
+    paddingVertical: 7,
+    fontSize: 13,
+    color: colors.ink,
+  },
+  clearText: { fontSize: 12, fontWeight: '600', color: colors.accent },
   mapWrapper: { flex: 1, minHeight: 0, overflow: 'hidden' },
   topOverlay: {
     position: 'absolute',
     top: space.md,
-    left: space.md,
-    right: space.md,
     gap: space.sm,
   },
   statusPill: {
@@ -271,12 +466,11 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderRadius: 999,
     paddingHorizontal: space.md,
-    paddingVertical: 7,
+    paddingVertical: 9,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.line,
     ...shadow,
   },
-  statusText: { fontSize: 11, fontWeight: '500', color: colors.inkMuted },
   errorBanner: {
     backgroundColor: colors.surface,
     borderLeftWidth: 3,
@@ -318,7 +512,6 @@ const styles = StyleSheet.create({
   secondaryButtonText: { fontSize: 12, fontWeight: '600', color: colors.inkMuted },
   locateButton: {
     position: 'absolute',
-    right: space.lg,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -332,7 +525,6 @@ const styles = StyleSheet.create({
   locateText: { fontSize: 12, fontWeight: '600', color: colors.surface },
   simulationNotice: {
     position: 'absolute',
-    left: space.lg,
     backgroundColor: colors.surface,
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
@@ -343,7 +535,7 @@ const styles = StyleSheet.create({
     ...shadow,
   },
   simulationText: { fontSize: 10, lineHeight: 14, color: colors.inkMuted },
-  hintWrapper: { position: 'absolute', bottom: space.xxl + space.lg, alignSelf: 'center' },
+  hintWrapper: { position: 'absolute', alignSelf: 'center' },
   hint: {
     fontSize: 11,
     fontWeight: '500',
@@ -360,7 +552,11 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    paddingHorizontal: space.lg,
     paddingTop: space.sm,
+  },
+  sideCallout: {
+    position: 'absolute',
+    top: space.md,
+    justifyContent: 'flex-end',
   },
 });

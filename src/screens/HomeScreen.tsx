@@ -2,23 +2,33 @@ import { router } from 'expo-router';
 import { useCallback, useEffect, useMemo } from 'react';
 import {
   ActivityIndicator,
-  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import Animated, {
+  cancelAnimation,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import AnimatedPressable from '@/components/ui/AnimatedPressable';
+import FadeSlideIn from '@/components/ui/FadeSlideIn';
+import { DashboardSkeleton } from '@/components/ui/SkeletonLoader';
 import { colors, space } from '@/constants/design';
 import { useLocationFeed } from '@/hooks/useLocationFeed';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { hourLabel, isStale, peakOf, windowFrom } from '@/services/airQualityService';
 import { useMonitoring } from '@/stores/monitoringStore';
+import type { HourPoint } from '@/types/air';
 import { AQI_COLOR, AQI_LABEL, categorizeAqi } from '@/utils/aqi';
 import { forecastRows } from '@/utils/forecast';
 import { weatherLabel } from '@/utils/weather';
-import type { HourPoint } from '@/types/air';
 
 const TREND_HOURS = 6;
 const PEAK_HOURS = 12;
@@ -52,20 +62,36 @@ function Metric({ label, value, unit }: MetricProps) {
   );
 }
 
+function AnimatedBar({ targetHeight, color }: { targetHeight: number; color: string }) {
+  const reducedMotion = useReducedMotion();
+  const height = useSharedValue(typeof window === 'undefined' || reducedMotion ? targetHeight : 4);
+
+  useEffect(() => {
+    if (reducedMotion) {
+      height.value = targetHeight;
+      return;
+    }
+    height.value = withTiming(targetHeight, { duration: 420 });
+    return () => cancelAnimation(height);
+  }, [height, reducedMotion, targetHeight]);
+
+  const animatedStyle = useAnimatedStyle(() => ({ height: height.value }));
+
+  return <Animated.View style={[styles.bar, { backgroundColor: color }, animatedStyle]} />;
+}
+
 function Trend({ points }: { points: HourPoint[] }) {
   const max = Math.max(50, ...points.map((p) => p.value ?? 0));
   return (
     <View style={styles.chart}>
       {points.map((point) => {
         const category = categorizeAqi(point.value);
-        const height = point.value === null ? 4 : Math.max(6, (point.value / max) * BAR_MAX);
+        const barHeight = point.value === null ? 4 : Math.max(6, (point.value / max) * BAR_MAX);
         return (
           <View key={point.time} style={styles.chartColumn}>
-            <View
-              style={[
-                styles.bar,
-                { height, backgroundColor: category ? AQI_COLOR[category] : colors.line },
-              ]}
+            <AnimatedBar
+              targetHeight={barHeight}
+              color={category ? AQI_COLOR[category] : colors.line}
             />
             <Text style={styles.barLabel}>{hourLabel(point.time)}</Text>
           </View>
@@ -75,17 +101,9 @@ function Trend({ points }: { points: HourPoint[] }) {
   );
 }
 
-function Skeleton() {
-  return (
-    <View style={styles.card} accessible accessibilityLabel="Memuat data lingkungan">
-      <View style={[styles.skeletonBlock, { width: '45%', height: 52 }]} />
-      <View style={[styles.skeletonBlock, { width: '70%', height: 14, marginTop: space.lg }]} />
-      <View style={[styles.skeletonBlock, { width: '100%', height: 72, marginTop: space.xl }]} />
-    </View>
-  );
-}
-
 export default function HomeScreen() {
+  const layout = useResponsiveLayout();
+
   const snapshot = useMonitoring((s) => s.snapshot);
   const loading = useMonitoring((s) => s.loading);
   const refreshing = useMonitoring((s) => s.refreshing);
@@ -134,10 +152,158 @@ export default function HomeScreen() {
     void requestLocation();
   }, [requestLocation]);
 
+  const aqiCard = snapshot && derived && (
+    <FadeSlideIn delay={0}>
+      <View style={styles.card}>
+        <View style={styles.aqiRow}>
+          <Text
+            style={[
+              styles.aqiValue,
+              layout.isCompact && styles.aqiValueCompact,
+              { color: derived.category ? AQI_COLOR[derived.category] : colors.ink },
+            ]}
+          >
+            {snapshot.reading.aqiUs === null ? '—' : Math.round(snapshot.reading.aqiUs)}
+          </Text>
+          <View style={styles.aqiMeta}>
+            <Text
+              style={[
+                styles.aqiLabel,
+                { color: derived.category ? AQI_COLOR[derived.category] : colors.inkMuted },
+              ]}
+            >
+              {derived.category ? AQI_LABEL[derived.category] : 'Tidak tersedia'}
+            </Text>
+            <Text style={styles.caption}>US AQI · indeks kualitas udara</Text>
+          </View>
+        </View>
+
+        <View style={styles.divider} />
+
+        <View style={styles.metricsRow}>
+          <Metric label="PM2.5" value={snapshot.reading.pm25} unit="µg/m³" />
+          <Metric label="PM10" value={snapshot.reading.pm10} unit="µg/m³" />
+        </View>
+      </View>
+    </FadeSlideIn>
+  );
+
+  const pollutantsCard = derived && (
+    <FadeSlideIn delay={60}>
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Text style={styles.sectionTitle}>Polutan lain</Text>
+          <Text style={styles.caption}>konsentrasi permukaan</Text>
+        </View>
+        <View style={styles.pollutantGrid}>
+          {derived.pollutants.map((item) => (
+            <View
+              key={item.label}
+              style={[styles.pollutant, layout.isCompact && styles.pollutantCompact]}
+            >
+              <Text style={styles.metricLabel}>{item.label}</Text>
+              <Text style={styles.pollutantValue}>
+                {item.value === null ? '—' : item.value.toFixed(item.digits)}
+              </Text>
+              <Text style={styles.pollutantUnit}>{item.unit}</Text>
+            </View>
+          ))}
+        </View>
+      </View>
+    </FadeSlideIn>
+  );
+
+  const rainCard = snapshot && derived && (
+    <FadeSlideIn delay={120}>
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Text style={styles.sectionTitle}>Prakiraan hujan</Text>
+          <Text style={styles.caption}>
+            {snapshot.rain.temperatureC === null
+              ? 'Suhu —'
+              : `Suhu ${snapshot.rain.temperatureC.toFixed(1)} °C`}
+          </Text>
+        </View>
+
+        <View style={styles.rainRow}>
+          <Text style={styles.rainValue}>
+            {mm(snapshot.rain.currentMm)}
+            <Text style={styles.rainUnit}> mm</Text>
+          </Text>
+          <Text style={styles.caption}>
+            Peluang {snapshot.rain.probability === null ? '—' : Math.round(snapshot.rain.probability)}%
+          </Text>
+        </View>
+
+        <View style={styles.divider} />
+
+        <View style={styles.rainRow}>
+          <Text style={styles.rowLabel}>Puncak {PEAK_HOURS} jam</Text>
+          <Text style={styles.rowValue}>
+            {derived.peak?.value === null || !derived.peak
+              ? 'Tidak ada hujan signifikan'
+              : `${mm(derived.peak.value)} mm/jam · ${hourLabel(derived.peak.time)}`}
+          </Text>
+        </View>
+      </View>
+    </FadeSlideIn>
+  );
+
+  const trendCard = derived && (
+    <FadeSlideIn delay={90}>
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Text style={styles.sectionTitle}>AQI {TREND_HOURS} jam ke depan</Text>
+          <Text style={styles.caption}>US AQI</Text>
+        </View>
+        <Trend points={derived.trend} />
+      </View>
+    </FadeSlideIn>
+  );
+
+  const forecastCard = derived && (
+    <FadeSlideIn delay={150}>
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Text style={styles.sectionTitle}>Perkiraan {FORECAST_HOURS} jam</Text>
+          <Text style={styles.caption}>suhu · hujan · peluang</Text>
+        </View>
+        {derived.forecast.map((row, index) => (
+          <View
+            key={row.time}
+            style={[styles.hourRow, index > 0 && styles.hourRowBorder]}
+          >
+            <Text style={styles.hourTime}>{hourLabel(row.time)}</Text>
+            <Text style={styles.hourCondition} numberOfLines={1}>
+              {weatherLabel(row.code)}
+            </Text>
+            <Text style={styles.hourValue}>
+              {row.temperature === null ? '—' : `${Math.round(row.temperature)}°`}
+            </Text>
+            <Text style={styles.hourValue}>
+              {row.mm === null ? '—' : `${row.mm.toFixed(1)} mm`}
+            </Text>
+            <Text style={styles.hourProb}>
+              {row.probability === null ? '—' : `${Math.round(row.probability)}%`}
+            </Text>
+          </View>
+        ))}
+      </View>
+    </FadeSlideIn>
+  );
+
   return (
-    <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={styles.safe} edges={['top', 'left', 'right', 'bottom']}>
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          {
+            paddingHorizontal: layout.horizontalPadding,
+            maxWidth: layout.maxContentWidth,
+            width: '100%',
+            alignSelf: 'center',
+          },
+        ]}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -149,14 +315,14 @@ export default function HomeScreen() {
       >
         <View style={styles.header}>
           <Text style={styles.wordmark}>UdaraWaspada</Text>
-          <Pressable
+          <AnimatedPressable
             onPress={() => router.push('/map')}
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel="Buka peta laporan warga"
           >
             <Text style={styles.link}>Peta</Text>
-          </Pressable>
+          </AnimatedPressable>
         </View>
 
         <View style={styles.locationRow}>
@@ -168,14 +334,14 @@ export default function HomeScreen() {
               {coords.lat.toFixed(4)}, {coords.lon.toFixed(4)}
             </Text>
           </View>
-          <Pressable
+          <AnimatedPressable
             onPress={onEnableLocation}
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel="Gunakan lokasi perangkat"
           >
             <Text style={styles.link}>{usesDeviceLocation ? 'Perbarui' : 'Gunakan lokasi'}</Text>
-          </Pressable>
+          </AnimatedPressable>
         </View>
 
         {derived?.stale && (
@@ -189,13 +355,13 @@ export default function HomeScreen() {
         {error && (
           <View style={[styles.notice, styles.noticeError]}>
             <Text style={styles.noticeText}>{error}</Text>
-            <Pressable onPress={onRefresh} hitSlop={8} accessibilityRole="button">
+            <AnimatedPressable onPress={onRefresh} hitSlop={8} accessibilityRole="button">
               <Text style={styles.link}>Coba lagi</Text>
-            </Pressable>
+            </AnimatedPressable>
           </View>
         )}
 
-        {loading && !snapshot && <Skeleton />}
+        {loading && !snapshot && <DashboardSkeleton isWide={layout.isWide} />}
 
         {!loading && !snapshot && (
           <View style={styles.card}>
@@ -204,122 +370,38 @@ export default function HomeScreen() {
               Periksa koneksi internet lalu muat ulang. Aplikasi tidak menampilkan angka perkiraan
               tanpa sumber data.
             </Text>
-            <Pressable style={styles.button} onPress={onRefresh} accessibilityRole="button">
+            <AnimatedPressable style={styles.button} onPress={onRefresh} accessibilityRole="button">
               <Text style={styles.buttonText}>Muat ulang</Text>
-            </Pressable>
+            </AnimatedPressable>
           </View>
         )}
 
         {snapshot && derived && (
           <>
-            <View style={styles.card}>
-              <View style={styles.aqiRow}>
-                <Text style={[styles.aqiValue, { color: derived.category ? AQI_COLOR[derived.category] : colors.ink }]}>
-                  {snapshot.reading.aqiUs === null ? '—' : Math.round(snapshot.reading.aqiUs)}
-                </Text>
-                <View style={styles.aqiMeta}>
-                  <Text style={[styles.aqiLabel, { color: derived.category ? AQI_COLOR[derived.category] : colors.inkMuted }]}>
-                    {derived.category ? AQI_LABEL[derived.category] : 'Tidak tersedia'}
-                  </Text>
-                  <Text style={styles.caption}>US AQI · indeks kualitas udara</Text>
+            {layout.isWide ? (
+              <View style={styles.columns}>
+                <View style={styles.column}>
+                  {aqiCard}
+                  {pollutantsCard}
+                  {rainCard}
+                </View>
+                <View style={styles.column}>
+                  {trendCard}
+                  {forecastCard}
                 </View>
               </View>
-
-              <View style={styles.divider} />
-
-              <View style={styles.metricsRow}>
-                <Metric label="PM2.5" value={snapshot.reading.pm25} unit="µg/m³" />
-                <Metric label="PM10" value={snapshot.reading.pm10} unit="µg/m³" />
-              </View>
-            </View>
-
-            <View style={styles.card}>
-              <View style={styles.cardHeader}>
-                <Text style={styles.sectionTitle}>Polutan lain</Text>
-                <Text style={styles.caption}>konsentrasi permukaan</Text>
-              </View>
-              <View style={styles.pollutantGrid}>
-                {derived.pollutants.map((item) => (
-                  <View key={item.label} style={styles.pollutant}>
-                    <Text style={styles.metricLabel}>{item.label}</Text>
-                    <Text style={styles.pollutantValue}>
-                      {item.value === null ? '—' : item.value.toFixed(item.digits)}
-                    </Text>
-                    <Text style={styles.pollutantUnit}>{item.unit}</Text>
-                  </View>
-                ))}
-              </View>
-            </View>
-
-            <View style={styles.card}>
-              <View style={styles.cardHeader}>
-                <Text style={styles.sectionTitle}>AQI {TREND_HOURS} jam ke depan</Text>
-                <Text style={styles.caption}>US AQI</Text>
-              </View>
-              <Trend points={derived.trend} />
-            </View>
-
-            <View style={styles.card}>
-              <View style={styles.cardHeader}>
-                <Text style={styles.sectionTitle}>Perkiraan {FORECAST_HOURS} jam</Text>
-                <Text style={styles.caption}>suhu · hujan · peluang</Text>
-              </View>
-              {derived.forecast.map((row, index) => (
-                <View
-                  key={row.time}
-                  style={[styles.hourRow, index > 0 && styles.hourRowBorder]}
-                >
-                  <Text style={styles.hourTime}>{hourLabel(row.time)}</Text>
-                  <Text style={styles.hourCondition} numberOfLines={1}>
-                    {weatherLabel(row.code)}
-                  </Text>
-                  <Text style={styles.hourValue}>
-                    {row.temperature === null ? '—' : `${Math.round(row.temperature)}°`}
-                  </Text>
-                  <Text style={styles.hourValue}>
-                    {row.mm === null ? '—' : `${row.mm.toFixed(1)} mm`}
-                  </Text>
-                  <Text style={styles.hourProb}>
-                    {row.probability === null ? '—' : `${Math.round(row.probability)}%`}
-                  </Text>
-                </View>
-              ))}
-            </View>
-
-            <View style={styles.card}>
-              <View style={styles.cardHeader}>
-                <Text style={styles.sectionTitle}>Prakiraan hujan</Text>
-                <Text style={styles.caption}>
-                  {snapshot.rain.temperatureC === null
-                    ? 'Suhu —'
-                    : `Suhu ${snapshot.rain.temperatureC.toFixed(1)} °C`}
-                </Text>
-              </View>
-
-              <View style={styles.rainRow}>
-                <Text style={styles.rainValue}>
-                  {mm(snapshot.rain.currentMm)}
-                  <Text style={styles.rainUnit}> mm</Text>
-                </Text>
-                <Text style={styles.caption}>
-                  Peluang {snapshot.rain.probability === null ? '—' : Math.round(snapshot.rain.probability)}%
-                </Text>
-              </View>
-
-              <View style={styles.divider} />
-
-              <View style={styles.rainRow}>
-                <Text style={styles.rowLabel}>Puncak {PEAK_HOURS} jam</Text>
-                <Text style={styles.rowValue}>
-                  {derived.peak?.value === null || !derived.peak
-                    ? 'Tidak ada hujan signifikan'
-                    : `${mm(derived.peak.value)} mm/jam · ${hourLabel(derived.peak.time)}`}
-                </Text>
-              </View>
-            </View>
+            ) : (
+              <>
+                {aqiCard}
+                {pollutantsCard}
+                {trendCard}
+                {forecastCard}
+                {rainCard}
+              </>
+            )}
 
             {permission === 'undetermined' && (
-              <Pressable
+              <AnimatedPressable
                 style={[styles.card, styles.promptCard]}
                 onPress={onEnableLocation}
                 accessibilityRole="button"
@@ -329,7 +411,7 @@ export default function HomeScreen() {
                   Data di atas memakai area default. Izinkan akses lokasi untuk kondisi di sekitar
                   Anda.
                 </Text>
-              </Pressable>
+              </AnimatedPressable>
             )}
 
             <Text style={styles.footnote}>
@@ -347,7 +429,9 @@ export default function HomeScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: space.lg, paddingBottom: space.xxl, gap: space.md },
+  content: { paddingVertical: space.lg, paddingBottom: space.xxl, gap: space.md },
+  columns: { flexDirection: 'row', alignItems: 'flex-start', gap: space.md },
+  column: { flex: 1, gap: space.md },
   header: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
   wordmark: { fontSize: 17, fontWeight: '700', letterSpacing: -0.2, color: colors.ink },
   locationRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
@@ -364,6 +448,7 @@ const styles = StyleSheet.create({
   },
   aqiRow: { flexDirection: 'row', alignItems: 'center' },
   aqiValue: { fontSize: 56, lineHeight: 62, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  aqiValueCompact: { fontSize: 44, lineHeight: 50 },
   aqiMeta: { flex: 1, paddingLeft: space.lg, gap: space.xs },
   aqiLabel: { fontSize: 16, fontWeight: '600' },
   caption: { fontSize: 12, lineHeight: 17, color: colors.inkFaint },
@@ -378,6 +463,7 @@ const styles = StyleSheet.create({
   chart: { flexDirection: 'row', alignItems: 'flex-end', gap: space.sm, marginTop: space.lg },
   pollutantGrid: { flexDirection: 'row', flexWrap: 'wrap', marginTop: space.lg, rowGap: space.lg },
   pollutant: { width: '33.33%', gap: 2 },
+  pollutantCompact: { width: '50%' },
   pollutantValue: {
     fontSize: 17,
     fontWeight: '600',
@@ -426,7 +512,6 @@ const styles = StyleSheet.create({
   },
   noticeError: { borderLeftColor: colors.unhealthy },
   noticeText: { fontSize: 13, lineHeight: 19, color: colors.inkMuted },
-  skeletonBlock: { backgroundColor: colors.accentSoft, borderRadius: 6 },
   emptyTitle: { fontSize: 15, fontWeight: '600', color: colors.ink, marginBottom: space.sm },
   button: {
     alignSelf: 'flex-start',

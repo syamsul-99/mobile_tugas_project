@@ -1,26 +1,55 @@
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import AnimatedPressable from '@/components/ui/AnimatedPressable';
 import { colors, space } from '@/constants/design';
 import { REPORT_CATEGORIES } from '@/constants/reportCategories';
 import type { ReportCategory } from '@/types/report';
 
 const CATEGORIES = Object.keys(REPORT_CATEGORIES) as ReportCategory[];
 
-/** Legenda kategori. Bentuk mengikuti marker: lingkaran bencana, kotak infrastruktur. */
-export default function MapLegend() {
+export interface MapLegendProps {
+  selectedCategory?: ReportCategory | null;
+  onSelectCategory?: (category: ReportCategory | null) => void;
+  horizontalPadding?: number;
+}
+
+/** Legenda & filter kategori. Bentuk mengikuti marker: lingkaran bencana, kotak infrastruktur. */
+export default function MapLegend({
+  selectedCategory = null,
+  onSelectCategory,
+  horizontalPadding = space.lg,
+}: MapLegendProps) {
+  const interactive = typeof onSelectCategory === 'function';
+
   return (
     <View style={styles.bar}>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
         style={styles.scroll}
-        contentContainerStyle={styles.row}
-        accessibilityLabel="Legenda kategori laporan"
+        contentContainerStyle={[styles.row, { paddingHorizontal: horizontalPadding }]}
+        accessibilityLabel="Legenda dan filter kategori laporan"
       >
+        {interactive && (
+          <AnimatedPressable
+            onPress={() => onSelectCategory(null)}
+            style={[styles.item, selectedCategory === null && styles.itemActive]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: selectedCategory === null }}
+            accessibilityLabel="Tampilkan semua kategori"
+          >
+            <Text style={[styles.label, selectedCategory === null && styles.labelActive]}>
+              Semua
+            </Text>
+          </AnimatedPressable>
+        )}
+
         {CATEGORIES.map((category) => {
           const meta = REPORT_CATEGORIES[category];
-          return (
-            <View key={category} style={styles.item}>
+          const selected = interactive && selectedCategory === category;
+
+          const content = (
+            <>
               <View
                 style={[
                   styles.swatch,
@@ -30,8 +59,29 @@ export default function MapLegend() {
                   },
                 ]}
               />
-              <Text style={styles.label}>{meta.label}</Text>
-            </View>
+              <Text style={[styles.label, selected && styles.labelActive]}>{meta.label}</Text>
+            </>
+          );
+
+          if (!interactive) {
+            return (
+              <View key={category} style={styles.item}>
+                {content}
+              </View>
+            );
+          }
+
+          return (
+            <AnimatedPressable
+              key={category}
+              onPress={() => onSelectCategory(selected ? null : category)}
+              style={[styles.item, selected && styles.itemActive]}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              accessibilityLabel={`Filter kategori ${meta.label}`}
+            >
+              {content}
+            </AnimatedPressable>
           );
         })}
       </ScrollView>
@@ -49,7 +99,7 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.line,
   },
   scroll: { flexGrow: 0 },
-  row: { gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.sm },
+  row: { gap: space.sm, paddingVertical: space.sm, alignItems: 'center' },
   item: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -61,6 +111,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
   },
+  itemActive: {
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accent,
+  },
   swatch: { width: 9, height: 9 },
   label: { fontSize: 11, fontWeight: '500', color: colors.inkMuted },
+  labelActive: { color: colors.accent, fontWeight: '600' },
 });

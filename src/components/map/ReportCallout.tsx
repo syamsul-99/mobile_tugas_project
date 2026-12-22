@@ -1,5 +1,7 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
+import AnimatedPressable from '@/components/ui/AnimatedPressable';
+import FadeSlideIn from '@/components/ui/FadeSlideIn';
 import { colors, space } from '@/constants/design';
 import { REPORT_CATEGORIES } from '@/constants/reportCategories';
 import type { ReportWithDistance } from '@/types/report';
@@ -17,55 +19,63 @@ function formatReportedAt(iso: string): string {
 interface Props {
   report: ReportWithDistance;
   onClose: () => void;
+  mode?: 'bottom' | 'side';
 }
 
-export default function ReportCallout({ report, onClose }: Props) {
+export default function ReportCallout({ report, onClose, mode = 'bottom' }: Props) {
   const meta = REPORT_CATEGORIES[report.category];
 
   return (
-    <View style={styles.card}>
-      <View style={styles.header}>
-        <View style={styles.badge}>
-          <View style={[styles.dot, { backgroundColor: meta.color }]} />
-          <Text style={styles.badgeText}>{meta.label}</Text>
+    <FadeSlideIn
+      key={report.id}
+      offsetY={mode === 'bottom' ? 12 : 0}
+      offsetX={mode === 'side' ? 16 : 0}
+      duration={240}
+    >
+      <View style={styles.card}>
+        <View style={styles.header}>
+          <View style={styles.badge}>
+            <View style={[styles.dot, { backgroundColor: meta.color }]} />
+            <Text style={styles.badgeText}>{meta.label}</Text>
+          </View>
+          <Text style={styles.group}>{meta.group === 'bencana' ? 'Bencana' : 'Infrastruktur'}</Text>
+          <AnimatedPressable
+            onPress={onClose}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Tutup detail laporan"
+          >
+            <Text style={styles.close}>Tutup</Text>
+          </AnimatedPressable>
         </View>
-        <Text style={styles.group}>{meta.group === 'bencana' ? 'Bencana' : 'Infrastruktur'}</Text>
-        <Pressable
-          onPress={onClose}
-          hitSlop={10}
-          accessibilityRole="button"
-          accessibilityLabel="Tutup detail laporan"
-        >
-          <Text style={styles.close}>Tutup</Text>
-        </Pressable>
-      </View>
 
-      <Text style={styles.title}>{report.title}</Text>
-      <Text style={styles.description}>{report.description}</Text>
+        <Text style={styles.title}>{report.title}</Text>
+        <Text style={styles.description}>{report.description}</Text>
 
-      <View style={styles.metaRow}>
-        <View style={styles.metaItem}>
-          <Text style={styles.metaLabel}>Jarak lurus</Text>
-          <Text style={styles.metaValue}>{formatDistance(report.distanceM)}</Text>
+        <View style={styles.metaRow}>
+          <View style={styles.metaItem}>
+            <Text style={styles.metaLabel}>Jarak lurus</Text>
+            <Text style={styles.metaValue}>{formatDistance(report.distanceM)}</Text>
+          </View>
+          <View style={styles.metaItem}>
+            <Text style={styles.metaLabel}>Koordinat</Text>
+            <Text style={styles.metaValue}>
+              {report.latitude.toFixed(5)}, {report.longitude.toFixed(5)}
+            </Text>
+          </View>
+          <View style={styles.metaItem}>
+            <Text style={styles.metaLabel}>Dilaporkan</Text>
+            <Text style={styles.metaValue}>{formatReportedAt(report.reportedAt)}</Text>
+          </View>
         </View>
-        <View style={styles.metaItem}>
-          <Text style={styles.metaLabel}>Koordinat</Text>
-          <Text style={styles.metaValue}>
-            {report.latitude.toFixed(5)}, {report.longitude.toFixed(5)}
-          </Text>
-        </View>
-        <View style={styles.metaItem}>
-          <Text style={styles.metaLabel}>Dilaporkan</Text>
-          <Text style={styles.metaValue}>{formatReportedAt(report.reportedAt)}</Text>
-        </View>
-      </View>
 
-      {report.isSample && (
         <Text style={styles.sample}>
-          Data contoh untuk demonstrasi. Bukan laporan warga sungguhan.
+          {report.isSample
+            ? 'Data contoh untuk demonstrasi. Bukan laporan warga sungguhan.'
+            : 'Laporan sesi lokal Anda (belum tersinkron ke server).'}
         </Text>
-      )}
-    </View>
+      </View>
+    </FadeSlideIn>
   );
 }
 
@@ -75,6 +85,8 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     padding: space.lg,
     gap: space.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
     shadowColor: '#0B1220',
     shadowOpacity: 0.16,
     shadowRadius: 18,
